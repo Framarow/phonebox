@@ -217,37 +217,36 @@ class MainActivity : Activity(), SensorEventListener {
         window.decorView.requestLayout()
     }
 
-    /** Take the criterion from whoever knows it: the panel pushes it when the setting changes */
+    /** The panel pushes the configured standby mode and grace from its bridge thread. */
     private fun applyStandbySetting(mode: String, graceSec: Int) {
-        if (standbyDestroyed) return
-        val configuredMode = when (mode.trim().lowercase()) { "power" -> "power"; "data" -> "data"; else -> "off" }
-        standbyConfiguredMode = configuredMode
-        val useDirectWifi = panelPreferences.getBoolean(directWifiStandbyKey, false) &&
-            link.route != AgentLink.Route.USB && link.pairedPc() != null
-        val m = StandbyPolicy.modeForConnection(configuredMode, useDirectWifi)
-        val g = graceSec.coerceIn(3, 600)
-        if (m == standbyMode && g * 1000L == standbyGraceMs) return
-        if (m == StandbyPolicy.WIFI_DATA) standbyAgentDataAt = SystemClock.elapsedRealtime()
-        standbyMode = m
-        standbyGraceMs = g * 1000L
-        standbyFromAgent = true
-        Log.i("PhoneBox", "power standby: mode=$standbyMode grace=${g}s")
-        // Both callers are background threads - the settings-read executor at cold start and the JS bridge
-        // when the panel pushes display settings - and everything from here on touches the window, so hop
-        // to the main looper before anything View-related (measured: CalledFromWrongThreadException).
         standbyHandler.post {
-            standbyHostAlive = true
-            standbyLostSince = 0L
-            standbyApplyKeepAwake()
+            standbyConfiguredMode = when (mode.trim().lowercase()) { "power" -> "power"; "data" -> "data"; else -> "off" }
+            updateStandbyMode(graceSec)
+        }
+    }
 
-            if (standbyMode == "off") {
-                // Standby is disabled: no timer and no standby receivers.
-                standbyHandler.removeCallbacks(standbyTick)
-                standbyUnregisterReceivers()
-            } else {
-                // Standby is enabled: start monitoring.
-                standbyStartMonitoring()
-            }
+    /** Keep changes to the effective mode and its timer on the main looper. */
+    private fun updateStandbyMode(graceSec: Int = (standbyGraceMs / 1000L).toInt()) {
+        if (standbyDestroyed) return
+        val useDirectWifi = panelPreferences.getBoolean(directWifiStandbyKey, false) &&
+            link.lastConnectedRoute != AgentLink.Route.USB && link.pairedPc() != null
+        val mode = StandbyPolicy.modeForConnection(standbyConfiguredMode, useDirectWifi)
+        val grace = graceSec.coerceIn(3, 600)
+        if (mode == standbyMode && grace * 1000L == standbyGraceMs) return
+        if (mode == StandbyPolicy.WIFI_DATA) standbyAgentDataAt = SystemClock.elapsedRealtime()
+        standbyMode = mode
+        standbyGraceMs = grace * 1000L
+        standbyFromAgent = true
+        Log.i("PhoneBox", "power standby: mode=$standbyMode grace=${grace}s")
+        standbyHostAlive = true
+        standbyLostSince = 0L
+        standbyApplyKeepAwake()
+
+        if (standbyMode == "off") {
+            standbyHandler.removeCallbacks(standbyTick)
+            standbyUnregisterReceivers()
+        } else {
+            standbyStartMonitoring()
         }
     }
 
@@ -515,7 +514,7 @@ class MainActivity : Activity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         decideGraphics() // before the WebView is made: it is drawn in software from its first frame
-        link = AgentLink(this)
+        link = AgentLink(this) { standbyHandler.post { updateStandbyMode() } }
         // once per process, not per activity, on a thread of its own: this activity's executor may be shut down before it runs
         if (lastRunLogged.compareAndSet(false, true)) Thread({ logLastRun() }, "fd-last-run").apply { isDaemon = true }.start()
         fdChecks.scheduleWithFixedDelay({ checkFds() }, 1, 1, TimeUnit.MINUTES)
@@ -805,7 +804,7 @@ class MainActivity : Activity(), SensorEventListener {
                 isChecked = panelPreferences.getBoolean(directWifiStandbyKey, false)
                 setOnCheckedChangeListener { _, on ->
                     panelPreferences.edit().putBoolean(directWifiStandbyKey, on).apply()
-                    applyStandbySetting(standbyConfiguredMode, (standbyGraceMs / 1000L).toInt())
+                    updateStandbyMode()
                 }
             })
         }

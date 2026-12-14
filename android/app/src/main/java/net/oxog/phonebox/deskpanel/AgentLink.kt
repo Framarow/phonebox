@@ -35,7 +35,7 @@ import javax.net.ssl.X509TrustManager
  * The phone remembers every computer it was paired with; one is active over Wi-Fi (the one last plugged in, or the one
  * picked in the panel's page overview). A USB cable always wins: the plugged-in computer is used and becomes active.
  */
-class AgentLink(private val context: Context) {
+class AgentLink(private val context: Context, private val onConnectedRouteChanged: () -> Unit = {}) {
 
     /** [transportUnknown]: the request may or may not have reached the computer (a POST whose write or answer was cut). */
     class Reply(val code: Int, val contentType: String?, val body: InputStream, val headers: Map<String, String> = emptyMap(),
@@ -45,6 +45,18 @@ class AgentLink(private val context: Context) {
 
     @Volatile var route: Route = Route.NONE
         private set
+
+    /** The last available path survives transient failures, so they cannot restart the standby grace. */
+    @Volatile var lastConnectedRoute: Route = Route.NONE
+        private set
+
+    @Synchronized
+    internal fun recordRoute(value: Route) {
+        route = value
+        if (value == Route.NONE || value == lastConnectedRoute) return
+        lastConnectedRoute = value
+        onConnectedRouteChanged()
+    }
 
     private val prefs = context.getSharedPreferences(PAIRING_PREFS, Context.MODE_PRIVATE)
 
@@ -389,7 +401,7 @@ class AgentLink(private val context: Context) {
             usb("GET", path, readTimeoutMs, null, null, resume(pin), pin)?.let { reply ->
                 val attempt = Stream(Route.USB, reply, pin)
                 if (reply.code == 200 || path != "/api/bridge/stream" || wifiPc == null || wifiPc.id == pin) {
-                    route = Route.USB
+                    recordRoute(Route.USB)
                     return attempt
                 }
                 usbRefusal = attempt
@@ -399,11 +411,11 @@ class AgentLink(private val context: Context) {
             val reply = wifi("GET", path, readTimeoutMs, null, null, target = wifiPc, headers = resume(wifiPc.id))
             if (reply != null) {
                 usbRefusal?.reply?.body?.close()
-                route = Route.WIFI
+                recordRoute(Route.WIFI)
                 return Stream(Route.WIFI, reply, wifiPc.id)
             }
         }
-        if (usbRefusal != null) route = Route.USB
+        if (usbRefusal != null) recordRoute(Route.USB)
         return usbRefusal
     }
 
@@ -441,16 +453,16 @@ class AgentLink(private val context: Context) {
         // USB is tried first; a tunnel that accepts and then stalls must leave the Wi-Fi attempt time to answer inside
         // the panel's deadline, so USB gets that deadline minus the usual 4 s (never less than 4 s itself)
         usb(method, pathAndQuery, usbReadTimeout(readTimeoutMs), body, contentType)?.let {
-            route = Route.USB
+            recordRoute(Route.USB)
             maybePair()
             return it
         }
         wifi(method, pathAndQuery, readTimeoutMs, body, contentType)?.let {
-            route = Route.WIFI
+            recordRoute(Route.WIFI)
             maybeRefreshMacs()
             return it
         }
-        route = Route.NONE
+        recordRoute(Route.NONE)
         return Reply(503, "application/json", ByteArrayInputStream("""{"error":"offline"}""".toByteArray()))
     }
 
@@ -459,20 +471,20 @@ class AgentLink(private val context: Context) {
         val paired = activePc()
         val wired = usbPin?.let { usb("POST", path, 4000, body, contentType, pin = it) }
         if (wired != null && (paired == null || paired.id == usbPin || !BridgeClip.canFallBackFromUsb(wired.code))) {
-            route = Route.USB
+            recordRoute(Route.USB)
             return wired
         }
         val wireless = paired?.let { wifi("POST", path, 4000, body, contentType, target = it) }
         if (wireless != null) {
             try { wired?.body?.close() } catch (_: Exception) {}
-            route = Route.WIFI
+            recordRoute(Route.WIFI)
             return wireless
         }
         if (wired != null) {
-            route = Route.USB
+            recordRoute(Route.USB)
             return wired
         }
-        route = Route.NONE
+        recordRoute(Route.NONE)
         return Reply(503, "application/json", ByteArrayInputStream("{\"error\":\"offline\"}".toByteArray()))
     }
 
