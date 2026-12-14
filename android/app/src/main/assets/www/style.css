@@ -1991,7 +1991,7 @@ html.beat-4 .obs-pill.on .obs-led { box-shadow: 0 0 34px rgba(239, 68, 68, .9); 
 .ag-row.now::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p, 0) * 100%); background: var(--c); }
 [dir="rtl"] .ag-row.now::after { left: auto; right: 0; }
 .ag-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
-.ag-time { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.ag-time { min-width: 54px; overflow-wrap: anywhere; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
 .ag-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ag-title small { color: var(--muted); font-size: 12px; }
 .ag-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c); font-size: 12px; font-weight: 600; white-space: nowrap; }

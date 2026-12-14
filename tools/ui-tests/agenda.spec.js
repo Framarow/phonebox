@@ -134,3 +134,40 @@ for (const { width, hour12 = false } of [{ width: 360 }, { width: 780 }, { width
     }
   });
 }
+
+
+test('short time labels keep agenda titles aligned at the default font size', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-03-10T19:00:00Z'));
+  await page.addInitScript(() => {
+    const config = JSON.stringify({
+      night: { enabled: false }, rules: [], shortcuts: [],
+      display: { language: 'en', hour12: false, appearance: { fontScale: 100 } },
+      pages: [{ id: 'agenda-layout', title: 'Agenda', widgets: [
+        { id: 'agenda', type: 'agenda', x: 0, y: 0, w: 6, h: 6, options: {} },
+      ] }],
+    });
+    localStorage.setItem('cfg', config);
+    localStorage.setItem('pb-demo-config', config);
+  });
+  await page.goto('/panel/');
+  const agenda = page.locator('[data-id="agenda-layout"] .w-agenda');
+  await expect(agenda).toBeVisible();
+
+  await page.evaluate(async () => {
+    const { D, emit } = await import('/panel/main.js');
+    const now = Date.now();
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+    D.calendar = { updated: now, events: [
+      { title: 'All-day event', allDay: true, start: day.getTime(), end: day.getTime() + 86_400_000, calendar: 'Demo' },
+      { title: 'Timed event', start: now + 3_600_000, end: now + 7_200_000, calendar: 'Demo' },
+    ] };
+    emit('calendar');
+    await document.fonts.ready;
+  });
+
+  await expect(agenda.locator('.ag-row')).toHaveCount(2);
+  const titleStarts = await agenda.locator('.ag-title').evaluateAll(titles =>
+    titles.map(title => title.getBoundingClientRect().left));
+  expect(titleStarts[0]).toBeCloseTo(titleStarts[1], 0);
+});
