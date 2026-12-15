@@ -116,7 +116,10 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         pcs = list
         activeId = active
         val edit = prefs.edit().putString("pcs", JSONArray().apply { list.forEach { put(it.json()) } }.toString()).putString("active", active)
-        gone.forEach { edit.remove(manualKey(it)).remove(foundKey(it)).remove(lookKey(it)) }
+        gone.forEach {
+            edit.remove(manualKey(it)).remove(foundKey(it)).remove(lookKey(it))
+            preferredHosts.forget(it)
+        }
         edit.apply()
         if (previous != activePc()?.id) onConnectedRouteChanged()
     }
@@ -170,7 +173,6 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         if (pcs.none { it.id == id }) return false
         savePcs(pcs, id)
         factory = null
-        preferredHost = 0
         trackpadSocket.close()
         return true
     }
@@ -251,7 +253,8 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             if (closed || !stillPaired(id)) return null
             prefs.edit().putString(manualKey(id), list.joinToString(",")).apply()
         }
-        if (activePc()?.id == id) { preferredHost = 0; trackpadSocket.close() }
+        preferredHosts.forget(id)
+        if (activePc()?.id == id) trackpadSocket.close()
         return list
     }
 
@@ -324,7 +327,8 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             if (!stillPaired(pc.id)) return null
             prefs.edit().putString(foundKey(pc.id), host).apply()
         }
-        if (activePc()?.id == pc.id) { preferredHost = 0; trackpadSocket.close() }
+        preferredHosts.forget(pc.id)
+        if (activePc()?.id == pc.id) trackpadSocket.close()
         return host
     }
 
@@ -388,7 +392,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
     }
     private val background = Executors.newSingleThreadExecutor()
     @Volatile private var lastPair = 0L
-    @Volatile private var preferredHost = 0
+    private val preferredHosts = PreferredWifiHosts()
     @Volatile private var factory: Pair<String, SSLSocketFactory>? = null
     @Volatile private var usbFactory: Pair<String, SSLSocketFactory>? = null // its own: the USB agent's pin may differ from the Wi-Fi PC's
 
@@ -635,19 +639,16 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         }
         // Reuse one socket factory per pinned certificate so HTTPS connections are kept alive between requests.
         val f = factory?.takeIf { it.first == pin }?.second ?: pinnedFactory(pin).also { factory = pin to it }
-        // Start with the address that worked last time.
-        // (preferredHost indexes the active computer's addresses, so another computer neither uses nor sets it)
-        val order = hosts.indices.sortedBy { if (target == null && it == preferredHost) -1 else it }
-        for (i in order) {
+        for (host in preferredHosts.order(pin, hosts)) {
             try {
-                val c = URL("https://${hosts[i]}:$port$pathAndQuery").openConnection() as HttpsURLConnection
+                val c = URL("https://$host:$port$pathAndQuery").openConnection() as HttpsURLConnection
                 c.sslSocketFactory = f
                 c.hostnameVerifier = PINNED_HOSTNAME_VERIFIER // identity is the pinned certificate
                 c.connectTimeout = 1500
                 c.setRequestProperty("Authorization", "Bearer $token")
                 headers.forEach { (name, value) -> c.setRequestProperty(name, value) }
                 val r = send(c, method, readTimeout, body, contentType)
-                if (target == null) preferredHost = i
+                preferredHosts.remember(pin, hosts, host)
                 return r
             } catch (e: Exception) {
                 // try the next address
@@ -656,6 +657,26 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         // none answered: the computer may have another address on this network (a different Wi-Fi), look for it
         if (isActive) maybeDiscover(pc)
         return null
+    }
+
+    internal class PreferredWifiHosts {
+        private data class Address(val candidates: List<String>, val host: String)
+
+        private val byComputer = java.util.concurrent.ConcurrentHashMap<String, Address>()
+
+        fun order(computer: String, hosts: List<String>): List<String> {
+            // A changed address list starts with its new configured order.
+            val preferred = byComputer[computer]?.takeIf { it.candidates == hosts }?.host ?: return hosts
+            return hosts.sortedBy { it != preferred }
+        }
+
+        fun remember(computer: String, hosts: List<String>, host: String) {
+            byComputer[computer] = Address(hosts, host)
+        }
+
+        fun forget(computer: String) {
+            byComputer.remove(computer)
+        }
     }
 
     private fun send(c: HttpURLConnection, method: String, readTimeout: Int = 4000): Reply =
@@ -1022,7 +1043,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
                         reportedMacs ?: pcs.firstOrNull { it.id == id }?.macs ?: emptyList())
                     savePcs(pcs.filter { it.id != pc.id } + pc, pc.id)
                     factory = null
-                    preferredHost = 0
+                    preferredHosts.forget(pc.id)
                 }
                 return null
             } catch (e: javax.net.ssl.SSLException) {
