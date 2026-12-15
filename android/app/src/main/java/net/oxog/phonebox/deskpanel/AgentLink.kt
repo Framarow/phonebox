@@ -46,15 +46,21 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
     @Volatile var route: Route = Route.NONE
         private set
 
-    /** The last available path survives transient failures, so they cannot restart the standby grace. */
-    @Volatile var lastConnectedRoute: Route = Route.NONE
-        private set
+    private data class ConnectedRoute(val computer: String, val route: Route)
+    @Volatile private var connectedRoute: ConnectedRoute? = null
+
+    /** A transient failure leaves the selected computer's route available to standby. */
+    val lastConnectedRoute: Route
+        get() = connectedRoute?.takeIf { it.computer == activePc()?.id }?.route ?: Route.NONE
 
     @Synchronized
-    internal fun recordRoute(value: Route) {
+    internal fun recordRoute(value: Route, computer: String? = null) {
         route = value
-        if (value == Route.NONE || value == lastConnectedRoute) return
-        lastConnectedRoute = value
+        // Requests can finish after the user has selected a different computer.
+        if (value == Route.NONE || computer == null || computer != activePc()?.id) return
+        val connected = ConnectedRoute(computer, value)
+        if (connected == connectedRoute) return
+        connectedRoute = connected
         onConnectedRouteChanged()
     }
 
@@ -105,12 +111,14 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
     private fun savePcs(list: List<Pc>, active: String?) {
         // a computer that leaves the list (forgotten, Wi-Fi turned off on it, replaced by another certificate with the
         // same name) takes its typed and found addresses with it; a refresh of the same id keeps them
+        val previous = activePc()?.id
         val gone = pcs.map { it.id }.toSet() - list.map { it.id }.toSet()
         pcs = list
         activeId = active
         val edit = prefs.edit().putString("pcs", JSONArray().apply { list.forEach { put(it.json()) } }.toString()).putString("active", active)
         gone.forEach { edit.remove(manualKey(it)).remove(foundKey(it)).remove(lookKey(it)) }
         edit.apply()
+        if (previous != activePc()?.id) onConnectedRouteChanged()
     }
 
     internal fun activePc(): Pc? = pcs.firstOrNull { it.id == activeId } ?: pcs.firstOrNull()
@@ -401,7 +409,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             usb("GET", path, readTimeoutMs, null, null, resume(pin), pin)?.let { reply ->
                 val attempt = Stream(Route.USB, reply, pin)
                 if (reply.code == 200 || path != "/api/bridge/stream" || wifiPc == null || wifiPc.id == pin) {
-                    recordRoute(Route.USB)
+                    recordRoute(Route.USB, pin)
                     return attempt
                 }
                 usbRefusal = attempt
@@ -411,11 +419,11 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             val reply = wifi("GET", path, readTimeoutMs, null, null, target = wifiPc, headers = resume(wifiPc.id))
             if (reply != null) {
                 usbRefusal?.reply?.body?.close()
-                recordRoute(Route.WIFI)
+                recordRoute(Route.WIFI, wifiPc.id)
                 return Stream(Route.WIFI, reply, wifiPc.id)
             }
         }
-        if (usbRefusal != null) recordRoute(Route.USB)
+        if (usbRefusal != null) recordRoute(Route.USB, usbRefusal.computer)
         return usbRefusal
     }
 
@@ -452,13 +460,15 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             return sendBridgeClipboard(pathAndQuery, body, contentType)
         // USB is tried first; a tunnel that accepts and then stalls must leave the Wi-Fi attempt time to answer inside
         // the panel's deadline, so USB gets that deadline minus the usual 4 s (never less than 4 s itself)
-        usb(method, pathAndQuery, usbReadTimeout(readTimeoutMs), body, contentType)?.let {
-            recordRoute(Route.USB)
+        val usbPin = UsbKey.pin(context)
+        usb(method, pathAndQuery, usbReadTimeout(readTimeoutMs), body, contentType, pin = usbPin)?.let {
+            recordRoute(Route.USB, usbPin)
             maybePair()
             return it
         }
-        wifi(method, pathAndQuery, readTimeoutMs, body, contentType)?.let {
-            recordRoute(Route.WIFI)
+        val paired = activePc()
+        paired?.let { wifi(method, pathAndQuery, readTimeoutMs, body, contentType, target = it) }?.let {
+            recordRoute(Route.WIFI, paired.id)
             maybeRefreshMacs()
             return it
         }
@@ -471,17 +481,17 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         val paired = activePc()
         val wired = usbPin?.let { usb("POST", path, 4000, body, contentType, pin = it) }
         if (wired != null && (paired == null || paired.id == usbPin || !BridgeClip.canFallBackFromUsb(wired.code))) {
-            recordRoute(Route.USB)
+            recordRoute(Route.USB, usbPin)
             return wired
         }
         val wireless = paired?.let { wifi("POST", path, 4000, body, contentType, target = it) }
         if (wireless != null) {
             try { wired?.body?.close() } catch (_: Exception) {}
-            recordRoute(Route.WIFI)
+            recordRoute(Route.WIFI, paired?.id)
             return wireless
         }
         if (wired != null) {
-            recordRoute(Route.USB)
+            recordRoute(Route.USB, usbPin)
             return wired
         }
         recordRoute(Route.NONE)
