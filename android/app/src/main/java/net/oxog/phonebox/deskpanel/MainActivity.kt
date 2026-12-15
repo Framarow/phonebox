@@ -228,9 +228,12 @@ class MainActivity : Activity(), SensorEventListener {
     /** Keep changes to the effective mode and its timer on the main looper. */
     private fun updateStandbyMode(graceSec: Int = (standbyGraceMs / 1000L).toInt()) {
         if (standbyDestroyed) return
-        val useDirectWifi = panelPreferences.getBoolean(directWifiStandbyKey, false) &&
-            link.lastConnectedRoute != AgentLink.Route.USB && link.pairedPc() != null
-        val mode = StandbyPolicy.modeForConnection(standbyConfiguredMode, useDirectWifi)
+        val mode = StandbyPolicy.modeForConnection(
+            standbyConfiguredMode,
+            optedIn = panelPreferences.getBoolean(directWifiStandbyKey, false),
+            lastRoute = link.lastConnectedRoute,
+            hasPairedPc = link.pairedPc() != null,
+        )
         val grace = graceSec.coerceIn(3, 600)
         if (mode == standbyMode && grace * 1000L == standbyGraceMs) return
         if (mode == StandbyPolicy.WIFI_DATA) standbyAgentDataAt = SystemClock.elapsedRealtime()
@@ -534,6 +537,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         web = createPanelWebView() ?: run { showWebViewFailure(); return }
         setContentView(web)
+        updateStandbyMode()
 
         if (panelPreferences.getBoolean(STORAGE_MOVED, false)) loadPanel() else moveStorage()
         hideSystemUi()

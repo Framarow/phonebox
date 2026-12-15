@@ -15,7 +15,7 @@ class AgentLinkRouteTest {
         val modes = mutableListOf<String>()
         lateinit var link: AgentLink
         link = AgentLink(RuntimeEnvironment.getApplication()) {
-            modes.add(StandbyPolicy.modeForConnection("off", link.lastConnectedRoute == AgentLink.Route.WIFI))
+            modes.add(StandbyPolicy.modeForConnection("off", true, link.lastConnectedRoute, true))
         }
 
         link.recordRoute(AgentLink.Route.USB)

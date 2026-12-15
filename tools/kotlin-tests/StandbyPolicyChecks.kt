@@ -18,11 +18,17 @@ fun main() {
         !StandbyPolicy.tickOnHostAnswer("data", hostAlive = true, hostLocked = false))
     check("power standby never reacts to an answer", !StandbyPolicy.tickOnHostAnswer("power", hostAlive = false, hostLocked = false))
     check("standby off never reacts to an answer", !StandbyPolicy.tickOnHostAnswer("off", hostAlive = false, hostLocked = false))
-    check("direct Wi-Fi standby is opt-in", StandbyPolicy.modeForConnection("off", false) == "off")
-    check("opted-in direct Wi-Fi uses data standby",
-        StandbyPolicy.modeForConnection("off", true) == StandbyPolicy.WIFI_DATA)
-    check("the configured ADB standby mode wins",
-        StandbyPolicy.modeForConnection("power", true) == "power")
+    val usb = AgentLink.Route.USB
+    val wifi = AgentLink.Route.WIFI
+    val none = AgentLink.Route.NONE
+    check("direct Wi-Fi standby is opt-in", StandbyPolicy.modeForConnection("off", false, wifi, true) == "off")
+    check("an unpaired panel stays off", StandbyPolicy.modeForConnection("off", true, wifi, false) == "off")
+    check("opted-in panel on USB waits for a route change", StandbyPolicy.modeForConnection("off", true, usb, true) == "off")
+    check("the same opted-in panel uses data standby over Wi-Fi",
+        StandbyPolicy.modeForConnection("off", true, wifi, true) == StandbyPolicy.WIFI_DATA)
+    check("an opted-in paired panel can start offline",
+        StandbyPolicy.modeForConnection("off", true, none, true) == StandbyPolicy.WIFI_DATA)
+    check("the configured ADB standby mode wins", StandbyPolicy.modeForConnection("power", true, wifi, true) == "power")
     check("no timeout without an outstanding loss",
         !StandbyPolicy.graceElapsed(nowMs = 121_000, lostSinceMs = 0, graceMs = 30_000))
     check("a brief interruption stays inside the configured grace period",
