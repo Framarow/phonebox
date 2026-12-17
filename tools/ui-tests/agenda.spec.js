@@ -280,12 +280,16 @@ for (const compact of [false, true]) {
 
 test('Agenda end time labels are available in all interface languages', async ({ page }) => {
   await page.goto('/panel/');
-  const missing = await page.evaluate(() => {
-    const { LANGUAGES, CATALOG, PANEL } = window.PhoneBoxI18n;
-    return LANGUAGES.map(({ code }) => code).filter(code =>
-      !CATALOG[code]?.['Show end time for ongoing events']?.trim()
-      || !PANEL[code]?.Now?.trim()
-      || !PANEL[code]?.['until {time}']?.includes('{time}'));
+  const { missing, english } = await page.evaluate(() => {
+    const { LANGUAGES, CATALOG, PANEL, setLang, tc, tp } = window.PhoneBoxI18n;
+    const label = 'Show end time for ongoing events';
+    const missing = LANGUAGES.map(({ code }) => code).filter(code => code !== 'en' &&
+      (!CATALOG[code]?.[label]?.trim()
+       || !PANEL[code]?.Now?.trim()
+       || !PANEL[code]?.['until {time}']?.includes('{time}')));
+    setLang('en');
+    return { missing, english: [tc(label), tp('Now'), tp('until {time}')] };
   });
   expect(missing).toEqual([]);
+  expect(english).toEqual(['Show end time for ongoing events', 'Now', 'until {time}']);
 });

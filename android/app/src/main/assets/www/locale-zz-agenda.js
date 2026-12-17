@@ -1,15 +1,6 @@
 'use strict';
 // Agenda end-time translations. Loaded after locale-zz-night.js.
 window.PhoneBoxLocaleData = Object.assign(pbNightMerge(window.PhoneBoxLocaleData || {}, {
-  "en": {
-    "catalog": {
-      "Show end time for ongoing events": "Show end time for ongoing events"
-    },
-    "panel": {
-      "Now": "Now",
-      "until {time}": "until {time}"
-    }
-  },
   "tr": {
     "catalog": {
       "Show end time for ongoing events": "Devam eden etkinliklerin bitiş saatini göster"
